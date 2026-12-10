@@ -19,7 +19,6 @@ def styled_tests_need_to_do(dataframe):
         if not atrasados.empty:
             ausentes = st.session_state.get('_materiais_ausentes', [])
             atrasados = atrasados.assign(**{
-                'not_done': True,
                 'Sem material': atrasados['Nome'].map(
                     lambda n: any(m in str(n) for m in ausentes))
             })
@@ -43,13 +42,18 @@ def styled_tests_need_to_do(dataframe):
     all_tests['not_done'] = all_tests['not_done'].astype(bool)
     all_tests.sort_values(by=['Sem material', esperada], inplace=True)
 
-    pendente = all_tests['not_done']
+    # feito: registrado no mês exibido ou depois dele
+    feito = ~all_tests['not_done'] | (
+        pd.to_datetime(all_tests['Última realização']).dt.to_period('M')
+        >= all_tests[esperada].dt.to_period('M'))
 
     def colorir(coluna):
         cores = []
         for indice, data in coluna.items():
             cor = ''
-            if pendente[indice] and pd.notna(data):
+            if feito[indice]:
+                cor = 'background-color: #8ce99a; color: black'
+            elif pd.notna(data):
                 if data.to_period('M') < mes_atual:
                     cor = 'background-color: #ff6b6b; color: black'
                 elif data.to_period('M') == mes_atual:
@@ -65,7 +69,7 @@ def styled_tests_need_to_do(dataframe):
 
     st.dataframe(estilo, hide_index=True, use_container_width=True)
 
-    if not pendente.any():
+    if feito.all():
         st.success('Todos os testes realizados!')
 
 
