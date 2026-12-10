@@ -1,35 +1,74 @@
 import pandas as pd
 from datetime import datetime, timedelta
 import streamlit as st
+from data_processing.indicadores import testes_atrasados
 
 def styled_tests_need_to_do(dataframe):
-    if dataframe.empty:
+    hoje = pd.Timestamp.now(tz='America/Sao_Paulo').tz_localize(None)
+    mes_atual = hoje.to_period('M')
+    esperada = 'Data de realização esperada'
+    ultima = 'Data da última realização'
+
+    all_tests = dataframe.copy()
+
+    # Os atrasados entram só quando o mês exibido é o atual (ou está vazio).
+    # Eles não alteram os indicadores, apenas a tabela.
+    datas = pd.to_datetime(dataframe.get('Data da próxima realização'))
+    if dataframe.empty or (datas.dt.to_period('M') == mes_atual).any():
+        atrasados = testes_atrasados()
+        if not atrasados.empty:
+            ausentes = st.session_state.get('_materiais_ausentes', [])
+            atrasados = atrasados.assign(**{
+                'not_done': True,
+                'Sem material': atrasados['Nome'].map(
+                    lambda n: any(m in str(n) for m in ausentes))
+            })
+            if all_tests.empty:
+                all_tests = atrasados
+            else:
+                all_tests = pd.concat(
+                    [all_tests, atrasados], ignore_index=True
+                ).drop_duplicates(subset=['Equipamento', 'Nome'])
+
+    if all_tests.empty:
         st.success('Todos os testes realizados!')
         return
 
-    all_tests = dataframe.drop(columns=['not_done']).copy()
-    all_tests.rename(columns={
-        'Data de realização': 'Data da última realização',
-        'Data da próxima realização': 'Data de realização esperada'
-    }, inplace=True)
-    all_tests.sort_values(by=['Sem material', 'Data de realização esperada'], inplace=True)
+    all_tests = all_tests.reset_index(drop=True)
+    all_tests[esperada] = pd.to_datetime(all_tests['Data da próxima realização'])
+    all_tests[ultima] = pd.to_datetime(
+        all_tests['Última realização']
+    ).dt.strftime('%d/%m/%Y').fillna('—')
+    all_tests['Sem material'] = all_tests['Sem material'].astype(bool)
+    all_tests['not_done'] = all_tests['not_done'].astype(bool)
+    all_tests.sort_values(by=['Sem material', esperada], inplace=True)
 
-    s_all_tests = all_tests.drop(columns='Arquivado').style
-    # na_rep: testes ainda não realizados têm "Data da última realização"
-    # vazia (NaT) e o formato de data falharia com ValueError sem isso.
-    s_all_tests.format(
-        {
-            'Data da última realização': '{:%d/%m/%Y}',
-            'Data de realização esperada': '{:%d/%m/%Y}'
-        },
-        na_rep='—'
-    )
+    pendente = all_tests['not_done']
 
-    st.dataframe(s_all_tests, hide_index=True, use_container_width=True)
+    def colorir(coluna):
+        cores = []
+        for indice, data in coluna.items():
+            cor = ''
+            if pendente[indice] and pd.notna(data):
+                if data.to_period('M') < mes_atual:
+                    cor = 'background-color: #ff6b6b; color: black'
+                elif data.to_period('M') == mes_atual:
+                    cor = 'background-color: #ffe066; color: black'
+            cores.append(cor)
+        return cores
 
-    pending = dataframe.query('not_done == True')
-    if pending.empty:
+    tabela = all_tests[
+        ['Equipamento', 'Nome', esperada, ultima, 'Sem material']
+    ]
+    estilo = tabela.style.apply(colorir, subset=[esperada])
+    estilo.format({esperada: '{:%d/%m/%Y}'}, na_rep='—')
+
+    st.dataframe(estilo, hide_index=True, use_container_width=True)
+
+    if not pendente.any():
         st.success('Todos os testes realizados!')
+
+
 class StylizedTable:
     def __init__(self, table: pd.DataFrame) -> None:
         self.table = table
