@@ -10,7 +10,7 @@ TTL = timedelta(minutes=1)
 
 
 @st.cache_data(ttl=TTL, show_spinner='Obtendo os dados...')
-def current_month_due(_collection: Collection, query: dict) -> pd.DataFrame:
+def _buscar_previstos(_collection: Collection, query: dict) -> pd.DataFrame:
     tests_to_due = _collection.find(
         query,
         {'_id': 0,
@@ -23,7 +23,8 @@ def current_month_due(_collection: Collection, query: dict) -> pd.DataFrame:
 
     if df_tests_to_due.empty:
         return pd.DataFrame(
-            columns=['Equipamento', 'Nome', 'Data da próxima realização']
+            columns=['Equipamento', 'Nome', 'Data da próxima realização',
+                     'Última realização']
         )
 
     df_tests_to_due.drop_duplicates(
@@ -32,7 +33,42 @@ def current_month_due(_collection: Collection, query: dict) -> pd.DataFrame:
         inplace=True
     )
 
-    return df_tests_to_due
+    # última realização de cada teste, em qualquer mês
+    ultimas = ultimos_testes(_collection)[
+        ['Equipamento', 'Nome', 'Data de realização']
+    ].rename(columns={'Data de realização': 'Última realização'})
+
+    return df_tests_to_due.merge(
+        ultimas, how='left', on=['Equipamento', 'Nome']
+    )
+
+
+def current_month_due(_collection: Collection, query: dict) -> pd.DataFrame:
+    # guarda a coleção para a tabela conseguir listar os atrasados
+    st.session_state['_colecao_testes'] = _collection
+    return _buscar_previstos(_collection, query)
+
+
+current_month_due.clear = _buscar_previstos.clear
+
+
+def testes_atrasados() -> pd.DataFrame:
+    """Testes previstos para meses anteriores e ainda não refeitos."""
+    colecao = st.session_state.get('_colecao_testes')
+    colunas = ['Equipamento', 'Nome', 'Data da próxima realização',
+               'Última realização']
+
+    if colecao is None:
+        return pd.DataFrame(columns=colunas)
+
+    df = ultimos_testes(colecao)
+    inicio_mes = pd.Timestamp.now(tz='America/Sao_Paulo').tz_localize(
+        None).normalize().replace(day=1)
+    df = df[df['Data da próxima realização'] < inicio_mes]
+
+    return df.rename(
+        columns={'Data de realização': 'Última realização'}
+    )[colunas]
 
 
 @st.cache_data(ttl=TTL, show_spinner='Obtendo os dados...')
@@ -240,6 +276,7 @@ def check_materials(df_tests_need_to_do: pd.DataFrame) -> pd.DataFrame:
         materials['I-131'] = st.toggle('I-131', value=False)
 
     materiais_ausentes = [m for m, ausente in materials.items() if ausente]
+    st.session_state['_materiais_ausentes'] = materiais_ausentes
 
     if materiais_ausentes:
         df_tests_need_to_do['Sem material'] = (
