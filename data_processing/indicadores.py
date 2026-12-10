@@ -53,22 +53,54 @@ current_month_due.clear = _buscar_previstos.clear
 
 
 def testes_atrasados() -> pd.DataFrame:
-    """Testes previstos para meses anteriores e ainda não refeitos."""
+    """Testes que começaram o mês atrasados, já refeitos ou não."""
     colecao = st.session_state.get('_colecao_testes')
-    colunas = ['Equipamento', 'Nome', 'Data da próxima realização',
-               'Última realização']
+    chave = ['Equipamento', 'Nome']
+    colunas = chave + ['Data da próxima realização', 'Última realização',
+                       'not_done']
 
     if colecao is None:
         return pd.DataFrame(columns=colunas)
 
-    df = ultimos_testes(colecao)
+    df = historico_testes(colecao)
     inicio_mes = pd.Timestamp.now(tz='America/Sao_Paulo').tz_localize(
         None).normalize().replace(day=1)
-    df = df[df['Data da próxima realização'] < inicio_mes]
+    neste_mes = df['Data de realização'] >= inicio_mes
 
-    return df.rename(
-        columns={'Data de realização': 'Última realização'}
-    )[colunas]
+    # situação de cada teste na virada do mês
+    antes = df[~neste_mes].drop_duplicates(subset=chave)
+    antes = antes[antes['Data da próxima realização'] < inicio_mes]
+
+    feitos = df[neste_mes].drop_duplicates(subset=chave)
+    feitos = feitos[chave + ['Data de realização']].rename(
+        columns={'Data de realização': 'Feito agora'})
+
+    res = antes.merge(feitos, how='left', on=chave)
+    res['not_done'] = res['Feito agora'].isna()
+    res['Última realização'] = res['Feito agora'].fillna(
+        res['Data de realização'])
+
+    return res[colunas]
+
+
+@st.cache_data(ttl=TTL, show_spinner='Obtendo os dados...')
+def historico_testes(_collection: Collection) -> pd.DataFrame:
+    """Todos os registros, do mais recente para o mais antigo."""
+    colunas = [
+        'Equipamento',
+        'Nome',
+        'Data de realização',
+        'Data da próxima realização',
+        'Arquivado'
+    ]
+    registros = _collection.find({}, {'_id': 0, **{c: 1 for c in colunas}})
+    df = pd.DataFrame(list(registros), columns=colunas)
+
+    for coluna in ['Data de realização', 'Data da próxima realização']:
+        df[coluna] = pd.to_datetime(df[coluna].map(_para_data))
+
+    return df.sort_values('Data de realização', ascending=False,
+                          na_position='last')
 
 
 @st.cache_data(ttl=TTL, show_spinner='Obtendo os dados...')
@@ -155,22 +187,8 @@ def _para_data(valor) -> pd.Timestamp:
 @st.cache_data(ttl=TTL, show_spinner='Obtendo os dados...')
 def ultimos_testes(_collection: Collection) -> pd.DataFrame:
     """Último registro de cada teste de cada equipamento."""
-    colunas = [
-        'Equipamento',
-        'Nome',
-        'Data de realização',
-        'Data da próxima realização',
-        'Arquivado'
-    ]
-    registros = _collection.find({}, {'_id': 0, **{c: 1 for c in colunas}})
-    df = pd.DataFrame(list(registros), columns=colunas)
-
-    for coluna in ['Data de realização', 'Data da próxima realização']:
-        df[coluna] = pd.to_datetime(df[coluna].map(_para_data))
-
     return (
-        df.sort_values('Data de realização', ascending=False,
-                       na_position='last')
+        historico_testes(_collection)
         .drop_duplicates(subset=['Equipamento', 'Nome'], keep='first')
         .reset_index(drop=True)
     )
@@ -257,6 +275,7 @@ def clear_indicadores_cache() -> None:
     current_month_done.clear()
     get_tests_need_to_do.clear()
     ultimos_testes.clear()
+    historico_testes.clear()
 
 
 def check_materials(df_tests_need_to_do: pd.DataFrame) -> pd.DataFrame:
