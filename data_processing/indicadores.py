@@ -1,12 +1,15 @@
+from datetime import date, timedelta
+
 import pandas as pd
-from tests_periodicity import TestsPeriodicity
 import pymongo
 from pymongo.collection import Collection
-from datetime import timedelta
 import streamlit as st
 
+# tempo máximo que os dados ficam em cache
+TTL = timedelta(minutes=1)
 
-@st.cache_data(ttl=timedelta(hours=1), show_spinner='Obtendo os dados...')
+
+@st.cache_data(ttl=TTL, show_spinner='Obtendo os dados...')
 def current_month_due(_collection: Collection, query: dict) -> pd.DataFrame:
     tests_to_due = _collection.find(
         query,
@@ -32,7 +35,7 @@ def current_month_due(_collection: Collection, query: dict) -> pd.DataFrame:
     return df_tests_to_due
 
 
-@st.cache_data(ttl=timedelta(hours=1), show_spinner='Obtendo os dados...')
+@st.cache_data(ttl=TTL, show_spinner='Obtendo os dados...')
 def current_month_done(_collection: Collection, query: dict) -> pd.DataFrame:
     tests_now = _collection.find(
         query,
@@ -60,18 +63,11 @@ def current_month_done(_collection: Collection, query: dict) -> pd.DataFrame:
     return df_tests_now
 
 
-@st.cache_data(ttl=timedelta(hours=1), show_spinner='Processando os dados...')
+@st.cache_data(ttl=TTL, show_spinner='Processando os dados...')
 def get_tests_need_to_do(
     df_tests_to_due: pd.DataFrame,
     df_tests_now: pd.DataFrame
 ) -> pd.DataFrame:
-
-    # garante as colunas mínimas
-    if 'Data de realização' not in df_tests_now.columns:
-        df_tests_now['Data de realização'] = pd.NaT
-
-    if 'Arquivado' not in df_tests_now.columns:
-        df_tests_now['Arquivado'] = False
 
     if df_tests_to_due.empty:
         return pd.DataFrame(columns=[
@@ -84,76 +80,147 @@ def get_tests_need_to_do(
         ])
 
     # LEFT JOIN para manter todos os testes previstos
-    df_last_to_due_and_done = pd.merge(
+    df = pd.merge(
         df_tests_to_due,
         df_tests_now,
         how='left',
         on=['Equipamento', 'Nome']
     )
 
-    # garante existência das colunas
-    if 'Data de realização' not in df_last_to_due_and_done.columns:
-        df_last_to_due_and_done['Data de realização'] = pd.NaT
+    if 'Data de realização' not in df.columns:
+        df['Data de realização'] = pd.NaT
 
-    if 'Arquivado' not in df_last_to_due_and_done.columns:
-        df_last_to_due_and_done['Arquivado'] = False
+    if 'Arquivado' not in df.columns:
+        df['Arquivado'] = False
 
-    tests_periodicity = TestsPeriodicity().full_list()
+    # Vale para qualquer periodicidade, inclusive Semanal e Quadrienal,
+    # que antes eram descartadas da lista.
+    df['not_done'] = df['Data de realização'].isna()
 
-    df_last_to_due_and_done['not_done'] = True
+    return df
 
-    def get_keys_by_value(dict_obj, value):
-        return [k for k, v in dict_obj.items() if v == value]
 
-    monthly_tests = get_keys_by_value(tests_periodicity, 'Mensal')
-    trimestral_tests = get_keys_by_value(tests_periodicity, 'Trimestral')
-    semestral_tests = get_keys_by_value(tests_periodicity, 'Semestral')
-    anual_tests = get_keys_by_value(tests_periodicity, 'Anual')
+def _para_data(valor) -> pd.Timestamp:
+    """Converte datas salvas como data ou texto (AAAA-MM-DD ou DD/MM/AAAA)."""
+    if isinstance(valor, str):
+        iso = valor[:4].isdigit()
+        data = pd.to_datetime(valor, dayfirst=not iso, errors='coerce')
+    elif isinstance(valor, date):
+        data = pd.Timestamp(valor)
+    else:
+        return pd.NaT
 
-    periodicidades = [
-        (monthly_tests, 29),
-        (trimestral_tests, 91),
-        (semestral_tests, 182),
-        (anual_tests, 366)
-    ]
+    if pd.notna(data) and data.tzinfo is not None:
+        data = data.tz_localize(None)
 
-    resultado = []
+    return data
 
-    for testes, dias in periodicidades:
-        df_temp = df_last_to_due_and_done[
-            df_last_to_due_and_done['Nome'].isin(testes)
-        ].copy()
 
-        if not df_temp.empty:
-            # Se o teste tem "Data de realização" preenchida, foi realizado.
-            # A query já filtra pelo mês correto, não precisamos comparar dias.
-            df_temp['not_done'] = df_temp['Data de realização'].isna()
-
-        resultado.append(df_temp)
-
-    if resultado:
-        return pd.concat(resultado, ignore_index=True)
-
-    return pd.DataFrame(columns=[
+@st.cache_data(ttl=TTL, show_spinner='Obtendo os dados...')
+def ultimos_testes(_collection: Collection) -> pd.DataFrame:
+    """Último registro de cada teste de cada equipamento."""
+    colunas = [
         'Equipamento',
         'Nome',
-        'Data da próxima realização',
         'Data de realização',
-        'Arquivado',
-        'not_done'
-    ])
+        'Data da próxima realização',
+        'Arquivado'
+    ]
+    registros = _collection.find({}, {'_id': 0, **{c: 1 for c in colunas}})
+    df = pd.DataFrame(list(registros), columns=colunas)
+
+    for coluna in ['Data de realização', 'Data da próxima realização']:
+        df[coluna] = pd.to_datetime(df[coluna].map(_para_data))
+
+    return (
+        df.sort_values('Data de realização', ascending=False,
+                       na_position='last')
+        .drop_duplicates(subset=['Equipamento', 'Nome'], keep='first')
+        .reset_index(drop=True)
+    )
+
+
+ATRASADO = 'Atrasado'
+FAZER = 'Fazer neste mês'
+FEITO = 'Feito neste mês'
+EM_DIA = 'Em dia'
+SEM_DATA = 'Sem data prevista'
+
+CORES = {
+    ATRASADO: 'background-color: #ff6b6b; color: black',
+    FAZER: 'background-color: #ffe066; color: black',
+    FEITO: 'background-color: #b2f2bb; color: black',
+}
+
+
+def classificar(df: pd.DataFrame, hoje: pd.Timestamp = None) -> pd.DataFrame:
+    if hoje is None:
+        hoje = pd.Timestamp.now(tz='America/Sao_Paulo').tz_localize(None)
+
+    mes_atual = hoje.to_period('M')
+
+    def situacao(linha):
+        proxima = linha['Data da próxima realização']
+        feita = linha['Data de realização']
+
+        if pd.notna(proxima) and proxima.to_period('M') < mes_atual:
+            return ATRASADO
+        if pd.notna(proxima) and proxima.to_period('M') == mes_atual:
+            return FAZER
+        if pd.notna(feita) and feita.to_period('M') == mes_atual:
+            return FEITO
+        if pd.isna(proxima):
+            return SEM_DATA
+        return EM_DIA
+
+    df = df.copy()
+    df['Situação'] = [situacao(linha) for _, linha in df.iterrows()]
+
+    ordem = {ATRASADO: 0, FAZER: 1, FEITO: 2, EM_DIA: 3, SEM_DATA: 4}
+    return df.sort_values(
+        ['Situação', 'Data da próxima realização'],
+        key=lambda s: s.map(ordem) if s.name == 'Situação' else s
+    )
+
+
+def mostrar_quadro_testes(collection: Collection) -> None:
+    """Tabela com atrasados em vermelho e testes do mês em amarelo."""
+    st.subheader('Situação dos testes')
+
+    df = ultimos_testes(collection)
+
+    if df.empty:
+        st.info('Nenhum teste registrado.')
+        return
+
+    df = classificar(df)
+
+    colunas = st.columns(3)
+    for coluna, nome in zip(colunas, [ATRASADO, FAZER, FEITO]):
+        coluna.metric(nome, int((df['Situação'] == nome).sum()))
+
+    for coluna in ['Data de realização', 'Data da próxima realização']:
+        df[coluna] = df[coluna].dt.strftime('%d/%m/%Y').fillna('-')
+
+    def pintar(linha):
+        return [CORES.get(linha['Situação'], '')] * len(linha)
+
+    st.dataframe(
+        df.style.apply(pintar, axis=1),
+        hide_index=True
+    )
 
 
 def clear_indicadores_cache() -> None:
     """Limpa o cache dos indicadores.
 
     Deve ser chamada sempre que a coleção 'testes' for alterada (arquivar,
-    registrar ou remover teste); caso contrário os gráficos continuam
-    mostrando os dados antigos até o TTL de 1h expirar.
+    registrar ou remover teste).
     """
     current_month_due.clear()
     current_month_done.clear()
     get_tests_need_to_do.clear()
+    ultimos_testes.clear()
 
 
 def check_materials(df_tests_need_to_do: pd.DataFrame) -> pd.DataFrame:
@@ -172,16 +239,7 @@ def check_materials(df_tests_need_to_do: pd.DataFrame) -> pd.DataFrame:
         materials['Tl-201'] = st.toggle('Tl-201', value=True)
         materials['I-131'] = st.toggle('I-131', value=False)
 
-    materiais_ausentes = []
-
-    if materials['Ga-67']:
-        materiais_ausentes.append('Ga-67')
-
-    if materials['Tl-201']:
-        materiais_ausentes.append('Tl-201')
-
-    if materials['I-131']:
-        materiais_ausentes.append('I-131')
+    materiais_ausentes = [m for m, ausente in materials.items() if ausente]
 
     if materiais_ausentes:
         df_tests_need_to_do['Sem material'] = (
