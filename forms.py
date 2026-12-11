@@ -1,7 +1,7 @@
 import streamlit as st
 import pandas as pd
 import time
-from tests_periodicity import TestsPeriodicity
+from tests_periodicity import TestsPeriodicity, normas_do_teste
 from data_processing.indicadores import clear_indicadores_cache
 
 class FormMongoDB():
@@ -74,6 +74,9 @@ class FormMongoDB():
                             test['Nome'], test['Data de realização']
                         )
                         test['Arquivado'] = False
+                        test['Normas'] = ', '.join(
+                            normas_do_teste(test['Equipamento'], test['Nome'])
+                        )
 
                         # Verifica duplicata só pelos campos que o usuário informa
                         check_test = {
