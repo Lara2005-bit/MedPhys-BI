@@ -70,6 +70,18 @@ def styled_tests_need_to_do(dataframe):
     tabela = all_tests[
         ['Equipamento', 'Nome', 'Normas', esperada, ultima, 'Sem material']
     ]
+    escolhidas = st.multiselect(
+        'Filtrar por norma',
+        ['ANSN 3.05', 'RDC 38', 'IN 93', 'Sem norma'],
+        placeholder='Todas as normas',
+        key='filtro_normas'
+    )
+    if escolhidas:
+        # mostra o teste se ele tiver qualquer uma das normas escolhidas
+        mostrar = tabela['Normas'].map(
+            lambda normas: bool(set(normas or ['Sem norma']) & set(escolhidas)))
+        tabela = tabela[mostrar]
+
     estilo = tabela.style.apply(colorir, subset=[esperada])
     estilo.format({esperada: '{:%d/%m/%Y}'}, na_rep='—')
 
