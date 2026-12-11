@@ -1,6 +1,7 @@
 import pandas as pd
 from datetime import datetime, timedelta
 import streamlit as st
+from tests_periodicity import normas_do_teste
 from data_processing.indicadores import testes_atrasados
 
 def styled_tests_need_to_do(dataframe):
@@ -61,13 +62,23 @@ def styled_tests_need_to_do(dataframe):
             cores.append(cor)
         return cores
 
+    all_tests['Normas'] = [
+        normas_do_teste(equipamento, nome)
+        for equipamento, nome in zip(all_tests['Equipamento'], all_tests['Nome'])
+    ]
+
     tabela = all_tests[
-        ['Equipamento', 'Nome', esperada, ultima, 'Sem material']
+        ['Equipamento', 'Nome', 'Normas', esperada, ultima, 'Sem material']
     ]
     estilo = tabela.style.apply(colorir, subset=[esperada])
     estilo.format({esperada: '{:%d/%m/%Y}'}, na_rep='—')
 
-    st.dataframe(estilo, hide_index=True, use_container_width=True)
+    st.dataframe(
+        estilo,
+        hide_index=True,
+        use_container_width=True,
+        column_config={'Normas': st.column_config.ListColumn('Normas')}
+    )
 
     if feito.all():
         st.success('Todos os testes realizados!')
